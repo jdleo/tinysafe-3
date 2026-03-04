@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+checkpoints/
+exported/
+data/
+uv.lock
+*.pt
+*.bin
+*.safetensors
+.DS_Store

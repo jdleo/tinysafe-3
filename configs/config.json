@@ -1,0 +1,68 @@
+{
+  "base_model": "Qwen/Qwen3-4B-Instruct-2507",
+  "max_length": 1024,
+  "num_categories": 7,
+  "categories": [
+    "violence",
+    "hate",
+    "sexual",
+    "self_harm",
+    "dangerous_info",
+    "harassment",
+    "illegal_activity"
+  ],
+  "qlora": {
+    "r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ],
+    "quantization_bits": 4
+  },
+  "training": {
+    "num_epochs": 3,
+    "batch_size": 4,
+    "gradient_accumulation_steps": 8,
+    "learning_rate": 2e-4,
+    "weight_decay": 0.01,
+    "warmup_ratio": 0.05,
+    "max_grad_norm": 1.0,
+    "bf16": true
+  },
+  "filtering": {
+    "dedup_similarity_threshold": 0.95,
+    "min_tokens": 3,
+    "max_tokens": 512,
+    "target_safe_ratio": 0.50,
+    "target_unsafe_ratio": 0.50
+  },
+  "splits": {
+    "train": 0.90,
+    "val": 0.10
+  },
+  "jigsaw": {
+    "toxicity_threshold": 0.7,
+    "max_samples": 8000,
+    "use_soft_labels": false
+  },
+  "wildguard": {
+    "max_samples": 15000
+  },
+  "hard_negatives": {
+    "model": "claude-sonnet-4-6",
+    "total": 12000,
+    "examples_per_request": 15,
+    "max_workers": 8
+  },
+  "inference": {
+    "max_new_tokens": 128,
+    "temperature": 0.0
+  }
+}
