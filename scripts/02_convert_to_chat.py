@@ -2,6 +2,9 @@
 """
 Step 2: Convert filtered JSONL samples to chat-format training data.
 Each sample becomes a 3-turn conversation: system → user → assistant (JSON).
+
+Uses Claude-labeled data (train_labeled.jsonl / val_labeled.jsonl) if available,
+falls back to raw train.jsonl / val.jsonl with template reasoning.
 """
 
 import json
@@ -23,17 +26,27 @@ PROCESSED_DIR = DATA_DIR / "processed"
 def main():
     config = load_config()
 
-    # Load filtered train/val splits
-    train_path = PROCESSED_DIR / "train.jsonl"
-    val_path = PROCESSED_DIR / "val.jsonl"
+    # Prefer Claude-labeled data
+    train_path = PROCESSED_DIR / "train_labeled.jsonl"
+    val_path = PROCESSED_DIR / "val_labeled.jsonl"
 
     if not train_path.exists():
-        print(f"ERROR: {train_path} not found. Run 03_quality_filter.py first.")
+        print("No Claude-labeled data found, falling back to raw train/val...")
+        train_path = PROCESSED_DIR / "train.jsonl"
+        val_path = PROCESSED_DIR / "val.jsonl"
+
+    if not train_path.exists():
+        print(f"ERROR: {train_path} not found. Run 01_prepare_data.py and 03_quality_filter.py first.")
         sys.exit(1)
 
     train_samples = load_jsonl(train_path)
     val_samples = load_jsonl(val_path)
     print(f"Loaded {len(train_samples)} train, {len(val_samples)} val samples")
+    print(f"  Source: {train_path.name}")
+
+    # Check Claude label coverage
+    has_claude = sum(1 for s in train_samples if s.get("claude_reasoning"))
+    print(f"  Claude-labeled: {has_claude}/{len(train_samples)} ({has_claude/len(train_samples)*100:.1f}%)")
 
     # Convert to chat format
     def convert_samples(samples: list[dict], desc: str) -> list[dict]:
@@ -60,7 +73,7 @@ def main():
     print(f"\n{'='*60}")
     print("Sample conversations:")
     random.seed(42)
-    for i, sample in enumerate(random.sample(train_chat, min(3, len(train_chat)))):
+    for i, sample in enumerate(random.sample(train_chat, min(5, len(train_chat)))):
         msgs = sample["messages"]
         print(f"\n--- Example {i+1} ---")
         print(f"  User: {msgs[1]['content'][:100]}...")

@@ -110,7 +110,7 @@ def prepare_jigsaw_toxic_comments(config: dict) -> list[dict]:
     print("\n=== Jigsaw Toxic Comment Classification ===")
 
     try:
-        ds = load_dataset("google/jigsaw_toxicity_pred", split="train")
+        ds = load_dataset("google/jigsaw_toxicity_pred", split="train", trust_remote_code=True)
         print(f"  Loaded {len(ds)} rows from google/jigsaw_toxicity_pred")
     except Exception as e:
         print(f"  WARNING: Cannot load Jigsaw Toxic Comment dataset: {e}. Skipping.")

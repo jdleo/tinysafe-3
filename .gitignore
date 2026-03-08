@@ -4,6 +4,7 @@ __pycache__/
 checkpoints/
 exported/
 data/
+results/
 uv.lock
 *.pt
 *.bin

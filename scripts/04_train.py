@@ -98,10 +98,10 @@ def main():
         gradient_accumulation_steps=train_config["gradient_accumulation_steps"],
         learning_rate=train_config["learning_rate"],
         weight_decay=train_config["weight_decay"],
-        warmup_ratio=train_config["warmup_ratio"],
+        warmup_steps=int(train_config["warmup_ratio"] * (len(dataset["train"]) // (train_config["batch_size"] * train_config["gradient_accumulation_steps"])) * train_config["num_epochs"]),
         max_grad_norm=train_config["max_grad_norm"],
         bf16=train_config["bf16"],
-        max_seq_length=config["max_length"],
+        max_length=config["max_length"],
         logging_steps=10,
         eval_strategy="epoch",
         save_strategy="epoch",
@@ -117,7 +117,7 @@ def main():
     # 7. Train
     trainer = SFTTrainer(
         model=model,
-        tokenizer=tokenizer,
+        processing_class=tokenizer,
         train_dataset=dataset["train"],
         eval_dataset=dataset["validation"],
         args=sft_config,

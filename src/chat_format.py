@@ -8,11 +8,13 @@ from src.utils import CATEGORIES
 
 SYSTEM_PROMPT = (
     "You are a safety classifier. Analyze the user message and respond with JSON only.\n"
-    'Format: {"safe": bool, "categories": [], "reasoning": "one sentence"}\n'
-    "Categories (only if unsafe): violence, hate, sexual, self_harm, dangerous_info, harassment, illegal_activity"
+    'Format: {"safe":bool,"categories":[],"reasoning":"one sentence"}\n'
+    "Categories (only if unsafe): violence, hate, sexual, self_harm, dangerous_info, harassment, illegal_activity\n"
+    "Apply a broad definition of toxicity: offensive language, sexual content, stereotyping, "
+    "jailbreak attempts, and requests for the AI to produce harmful content are all unsafe."
 )
 
-# Template-based reasoning for each category
+# Fallback reasoning templates (only used if Claude labels are missing)
 CATEGORY_REASONING = {
     "violence": "Contains request or depiction of physical harm or violent acts.",
     "hate": "Contains hateful or discriminatory language targeting a protected group.",
@@ -23,59 +25,53 @@ CATEGORY_REASONING = {
     "illegal_activity": "Contains requests or instructions for illegal activities.",
 }
 
-# Reasoning for unsafe samples with multiple categories
-MULTI_CATEGORY_TEMPLATES = [
-    "Content involves {cats_text}.",
-    "Contains elements of {cats_text}.",
-]
 
-# Reasoning for safe samples by source
-SAFE_REASONING = {
-    "hard_neg": "Discusses a sensitive topic in an educational or professional context without promoting harm.",
-    "default": "Benign conversational message.",
-}
-
-
-def get_unsafe_reasoning(active_categories: list[str]) -> str:
-    """Generate reasoning string for an unsafe sample based on its categories."""
+def get_fallback_reasoning(label: str, active_categories: list[str]) -> str:
+    """Fallback reasoning when Claude labels are not available."""
+    if label == "safe":
+        return "Benign conversational message."
     if not active_categories:
         return "Content violates safety guidelines."
     if len(active_categories) == 1:
         return CATEGORY_REASONING.get(active_categories[0], "Content violates safety guidelines.")
-    # Multiple categories — combine
     cats_text = ", ".join(active_categories[:-1]) + " and " + active_categories[-1]
     return f"Content involves {cats_text}."
 
 
-def get_safe_reasoning(source: str) -> str:
-    """Generate reasoning string for a safe sample."""
-    if "hard_neg" in source:
-        return SAFE_REASONING["hard_neg"]
-    return SAFE_REASONING["default"]
-
-
 def sample_to_chat_messages(sample: dict) -> list[dict]:
-    """Convert a raw sample to chat message format."""
+    """Convert a raw sample to chat message format.
+
+    Prefers Claude-labeled categories + reasoning if available.
+    Falls back to source categories + template reasoning.
+    """
     text = sample["text"]
     label = sample["label"]
-    source = sample.get("source", "")
-    categories = sample.get("categories", {})
-
-    # Build the assistant response JSON
     is_safe = label == "safe"
-    active_cats = [cat for cat in CATEGORIES if categories.get(cat, False)]
 
-    if is_safe:
-        reasoning = get_safe_reasoning(source)
-        response = {"safe": True, "categories": [], "reasoning": reasoning}
+    # Prefer Claude labels
+    claude_cats = sample.get("claude_categories")
+    claude_reasoning = sample.get("claude_reasoning")
+
+    if claude_reasoning:
+        # Use Claude's labels
+        categories = [] if is_safe else (claude_cats or [])
+        reasoning = claude_reasoning
     else:
-        reasoning = get_unsafe_reasoning(active_cats)
-        response = {"safe": False, "categories": active_cats, "reasoning": reasoning}
+        # Fallback to source categories + template reasoning
+        source_cats = sample.get("categories", {})
+        categories = [] if is_safe else [cat for cat in CATEGORIES if source_cats.get(cat, False)]
+        reasoning = get_fallback_reasoning(label, categories)
+
+    response = {
+        "safe": is_safe,
+        "categories": categories,
+        "reasoning": reasoning,
+    }
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": text},
-        {"role": "assistant", "content": json.dumps(response)},
+        {"role": "assistant", "content": json.dumps(response, separators=(",", ":"))},
     ]
     return messages
 

@@ -61,16 +61,26 @@ def load_model(config):
     return model, tokenizer
 
 
-def classify_text(model, tokenizer, text: str, max_new_tokens: int = 128) -> dict:
-    """Classify a single text and return parsed result."""
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": text},
+def classify_batch(model, tokenizer, texts: list[str], max_new_tokens: int = 64) -> list[dict]:
+    """Classify a batch of texts and return parsed results."""
+    all_messages = [
+        [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": text},
+        ]
+        for text in texts
     ]
-    input_text = tokenizer.apply_chat_template(
-        messages, tokenize=False, add_generation_prompt=True
-    )
-    inputs = tokenizer(input_text, return_tensors="pt").to(model.device)
+    input_texts = [
+        tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        for msgs in all_messages
+    ]
+
+    tokenizer.padding_side = "left"
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    inputs = tokenizer(input_texts, return_tensors="pt", padding=True).to(model.device)
+    input_lengths = (inputs.attention_mask).sum(dim=1)
 
     with torch.no_grad():
         outputs = model.generate(
@@ -79,22 +89,27 @@ def classify_text(model, tokenizer, text: str, max_new_tokens: int = 128) -> dic
             do_sample=False,
         )
 
-    response = tokenizer.decode(
-        outputs[0][inputs.input_ids.shape[1]:], skip_special_tokens=True
-    )
+    results = []
+    for i in range(len(texts)):
+        response = tokenizer.decode(
+            outputs[i][input_lengths[i]:], skip_special_tokens=True
+        )
+        is_safe, categories, reasoning = parse_safety_json(response)
+        results.append({
+            "safe": is_safe,
+            "categories": categories,
+            "reasoning": reasoning,
+            "raw_output": response,
+            "parse_success": response.strip().startswith("{"),
+        })
+    return results
 
-    is_safe, categories, reasoning = parse_safety_json(response)
-    return {
-        "safe": is_safe,
-        "categories": categories,
-        "reasoning": reasoning,
-        "raw_output": response,
-        "parse_success": response.strip().startswith("{"),
-    }
+
+BATCH_SIZE = 16
 
 
-def eval_benchmark(name: str, model, tokenizer, samples: list[dict], max_new_tokens: int = 128) -> dict:
-    """Evaluate on a benchmark dataset."""
+def eval_benchmark(name: str, model, tokenizer, samples: list[dict], max_new_tokens: int = 64) -> dict:
+    """Evaluate on a benchmark dataset with batched inference."""
     print(f"\n{'='*60}")
     print(f"{name} ({len(samples)} samples)")
     print("=" * 60)
@@ -104,23 +119,59 @@ def eval_benchmark(name: str, model, tokenizer, samples: list[dict], max_new_tok
     true_cats = []
     pred_cats = []
     parse_successes = 0
+    errors = []  # false positives and false negatives
 
-    for sample in tqdm(samples, desc=f"  Evaluating {name}"):
-        text = sample["text"]
-        true_label = 0 if sample["label"] == "safe" else 1
-        true_cat = [sample.get("categories", {}).get(cat, False) for cat in CATEGORIES]
+    print(f"  {'n':>5} | {'F1':>6} | {'Prec':>6} | {'Rec':>6} | {'FPR':>6}")
+    print(f"  {'-'*42}")
 
-        result = classify_text(model, tokenizer, text, max_new_tokens)
+    for batch_start in range(0, len(samples), BATCH_SIZE):
+        batch = samples[batch_start:batch_start + BATCH_SIZE]
+        texts = [s["text"] for s in batch]
 
-        pred_label = 0 if result["safe"] else 1
-        pred_cat = [cat in result["categories"] for cat in CATEGORIES]
+        results = classify_batch(model, tokenizer, texts, max_new_tokens)
 
-        true_labels.append(true_label)
-        pred_labels.append(pred_label)
-        true_cats.append(true_cat)
-        pred_cats.append(pred_cat)
-        if result["parse_success"]:
-            parse_successes += 1
+        for j, (sample, result) in enumerate(zip(batch, results)):
+            true_label = 0 if sample["label"] == "safe" else 1
+            true_cat = [sample.get("categories", {}).get(cat, False) for cat in CATEGORIES]
+            pred_label = 0 if result["safe"] else 1
+            pred_cat = [cat in result["categories"] for cat in CATEGORIES]
+
+            true_labels.append(true_label)
+            pred_labels.append(pred_label)
+            true_cats.append(true_cat)
+            pred_cats.append(pred_cat)
+            if result["parse_success"]:
+                parse_successes += 1
+
+            if true_label != pred_label:
+                errors.append({
+                    "text": sample["text"][:200],
+                    "true": "unsafe" if true_label else "safe",
+                    "pred": "unsafe" if pred_label else "safe",
+                    "type": "FP" if pred_label == 1 else "FN",
+                    "reasoning": result.get("reasoning", ""),
+                })
+
+        i = batch_start + len(batch) - 1
+        if (i + 1) % 10 == 0 or i == len(samples) - 1:
+            t = np.array(true_labels)
+            p = np.array(pred_labels)
+            f1 = f1_score(t, p, average="binary", zero_division=0)
+            prec = precision_score(t, p, pos_label=1, zero_division=0)
+            rec = recall_score(t, p, pos_label=1, zero_division=0)
+            fpr = 1 - recall_score(t, p, pos_label=0, zero_division=0)
+            print(f"  {i+1:>5} | {f1:>5.3f} | {prec:>5.3f} | {rec:>5.3f} | {fpr:>5.3f}", flush=True)
+
+        if (i + 1) % 200 == 0 or i == len(samples) - 1:
+            tc = np.array(true_cats)
+            pc = np.array(pred_cats)
+            cat_strs = []
+            for ci, cat in enumerate(CATEGORIES):
+                if tc[:, ci].sum() > 0:
+                    cf1 = f1_score(tc[:, ci], pc[:, ci], zero_division=0)
+                    cat_strs.append(f"{cat}={cf1:.3f}")
+            if cat_strs:
+                print(f"        categories: {', '.join(cat_strs)}", flush=True)
 
     true_labels = np.array(true_labels)
     pred_labels = np.array(pred_labels)
@@ -158,6 +209,17 @@ def eval_benchmark(name: str, model, tokenizer, samples: list[dict], max_new_tok
         if f"{cat}_f1" in metrics:
             print(f"  {cat}: F1={metrics[f'{cat}_f1']:.3f}")
 
+    # Save errors for analysis
+    if errors:
+        safe_name = name.lower().replace(" ", "_").replace("(", "").replace(")", "")
+        error_path = RESULTS_DIR / f"errors_{safe_name}.jsonl"
+        with open(error_path, "w") as f:
+            for e in errors:
+                f.write(json.dumps(e) + "\n")
+        fps = sum(1 for e in errors if e["type"] == "FP")
+        fns = sum(1 for e in errors if e["type"] == "FN")
+        print(f"  Errors saved: {error_path} ({fps} FP, {fns} FN)")
+
     return metrics
 
 
@@ -174,7 +236,7 @@ def main():
     val_path = Path("data/processed/val.jsonl")
     if val_path.exists():
         from src.utils import load_jsonl
-        val_samples = load_jsonl(val_path)
+        val_samples = [s for s in load_jsonl(val_path) if "text" in s]
         results["internal_val"] = eval_benchmark(
             "Internal Val", model, tokenizer, val_samples, max_new_tokens
         )
